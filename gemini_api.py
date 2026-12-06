@@ -1,21 +1,44 @@
-import google.generativeai as genai
+"""Gemini calls for the voice interviewer: audio transcription and adaptive questions."""
 
-# --- Gemini API Setup ---
-GENAI_API_KEY = "YOUR_GEMINI_API_KEY"  # Replace with your Gemini API key
-genai.configure(api_key=GENAI_API_KEY)
-model = genai.GenerativeModel("gemini-1.5-flash")
+import os
 
-def transcribe_audio(audio_bytes):
-    audio_blob = {
-        "mime_type": "audio/wav",
-        "data": audio_bytes
-    }
-    prompt = "Transcribe this interview answer in plain text."
+from google import genai
+from google.genai import types
+
+MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+_client = None
+
+
+class GeminiError(RuntimeError):
+    """A Gemini call failed; the message is safe to show to the user."""
+
+
+def _get_client():
+    global _client
+    if _client is None:
+        api_key = os.getenv("GEMINI_API_KEY")
+        if not api_key:
+            raise GeminiError("Set the GEMINI_API_KEY environment variable (free key: https://aistudio.google.com/apikey).")
+        _client = genai.Client(api_key=api_key)
+    return _client
+
+
+def _generate(contents):
     try:
-        response = model.generate_content([prompt, audio_blob])
-        return response.text.strip()
-    except Exception as e:
-        raise e
+        response = _get_client().models.generate_content(model=MODEL, contents=contents)
+    except GeminiError:
+        raise
+    except Exception as exc:
+        if "429" in str(exc):
+            raise GeminiError("Gemini API quota exceeded. Please wait a minute and try again.") from exc
+        raise GeminiError(f"Gemini request failed: {exc}") from exc
+    return (response.text or "").strip()
+
+
+def transcribe_audio(audio_bytes, mime_type="audio/wav"):
+    prompt = "Transcribe this interview answer in plain text."
+    return _generate([prompt, types.Part.from_bytes(data=audio_bytes, mime_type=mime_type)])
+
 
 def generate_next_question(history, interview_type, job_role, position, job_description):
     transcript = "\n".join([f"Q: {q}\nA: {a}" for q, a in history])
@@ -29,8 +52,4 @@ def generate_next_question(history, interview_type, job_role, position, job_desc
         "Do not go off-topic. If all main topics are covered, reply only with END_OF_INTERVIEW. "
         "For the last question, ask: 'Do you have any questions to ask?'."
     )
-    try:
-        response = model.generate_content(prompt)
-        return response.text.strip()
-    except Exception as e:
-        raise e
+    return _generate(prompt)

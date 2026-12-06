@@ -1,5 +1,5 @@
 import streamlit as st
-from gemini_api import transcribe_audio, generate_next_question
+from gemini_api import GeminiError, generate_next_question, transcribe_audio
 from pdf_creator import create_pdf
 import time
 
@@ -69,7 +69,11 @@ if st.session_state.interview_started and not st.session_state.interview_ended:
         if audio is not None:
             st.info("Transcribing your answer...")
             audio_bytes = audio.read()
-            answer = transcribe_audio(audio_bytes)
+            try:
+                answer = transcribe_audio(audio_bytes)
+            except GeminiError as exc:
+                st.error(str(exc))
+                answer = None
             if answer:
                 st.session_state.history.append((st.session_state.current_question, answer))
                 st.session_state.awaiting_answer = False
@@ -77,10 +81,14 @@ if st.session_state.interview_started and not st.session_state.interview_ended:
 
     # After answer is received, generate next question
     if not st.session_state.awaiting_answer and st.session_state.history:
-        next_question = generate_next_question(
-            st.session_state.history, interview_type, job_role, position, job_description
-        )
-        if next_question == "END_OF_INTERVIEW":
+        try:
+            next_question = generate_next_question(
+                st.session_state.history, interview_type, job_role, position, job_description
+            )
+        except GeminiError as exc:
+            st.error(str(exc))
+            st.stop()
+        if "END_OF_INTERVIEW" in next_question:
             st.session_state.interview_started = False
             st.session_state.current_question = None
             st.session_state.interview_ended = True
